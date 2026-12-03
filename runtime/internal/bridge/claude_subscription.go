@@ -3729,8 +3729,8 @@ func (rt *runtimeTUI) serveMessagesInner(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		return writeError(w, from, status, err.Error()), err.Error()
 	}
-	if err := rt.bridge.claimExplicitReadOnlyRecovery(owner, outerSession, &prepared); err != nil {
-		return writeError(w, from, http.StatusConflict, err.Error()), err.Error()
+	if status, err := rt.bridge.claimExplicitReadOnlyRecovery(owner, outerSession, &prepared); err != nil {
+		return writeError(w, from, status, err.Error()), err.Error()
 	}
 	if prepared.explicitReadOnly {
 		defer rt.bridge.releaseInteractiveOuterTurn(owner, outerSession)

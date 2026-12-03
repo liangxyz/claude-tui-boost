@@ -55,8 +55,8 @@ const statelessSession = "stateless"
 
 func (rt *runtimeTUI) serveLite(w http.ResponseWriter, r *http.Request, model, outerSession string, prepared preparedInteractiveRequest, usage *Usage) (int, string) {
 	owner := "claude-tui\x00default"
-	if err := rt.bridge.claimExplicitReadOnlyRecovery(owner, outerSession, &prepared); err != nil {
-		return writeError(w, protoAnthropic, http.StatusConflict, err.Error()), err.Error()
+	if status, err := rt.bridge.claimExplicitReadOnlyRecovery(owner, outerSession, &prepared); err != nil {
+		return writeError(w, protoAnthropic, status, err.Error()), err.Error()
 	}
 	req := prepared.request
 	req.handoffScope = &toolHandoffScope{owner: owner, outerSession: outerSession}

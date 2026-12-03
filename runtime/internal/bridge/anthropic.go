@@ -13,17 +13,20 @@ import (
 
 // ---- Anthropic Messages -----------------------------------------------------
 
+type aImageSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type,omitempty"`
+	Data      string `json:"data,omitempty"`
+	URL       string `json:"url,omitempty"`
+}
+
 type aBlock struct {
-	Type string `json:"type"`
-	// text
-	Text string `json:"text,omitempty"`
-	// image
-	Source *struct {
-		Type      string `json:"type"`
-		MediaType string `json:"media_type,omitempty"`
-		Data      string `json:"data,omitempty"`
-		URL       string `json:"url,omitempty"`
-	} `json:"source,omitempty"`
+	Type   string          `json:"type"`
+	Text   string          `json:"text,omitempty"`
+	Source json.RawMessage `json:"source,omitempty"` // shape depends on the block type
+	// Alternate image representations and deferred-tool references in tool results.
+	ImageURL json.RawMessage `json:"image_url,omitempty"`
+	ToolName string          `json:"tool_name,omitempty"`
 	// tool_use
 	ID    string          `json:"id,omitempty"`
 	Name  string          `json:"name,omitempty"`
@@ -37,6 +40,62 @@ type aBlock struct {
 	Signature string `json:"signature,omitempty"`
 	// a prompt-cache breakpoint: the prompt up to here is cached
 	CacheControl map[string]string `json:"cache_control,omitempty"`
+}
+
+// attachment returns an image the Runtime can carry, a client error for
+// unsupported attachments, or an empty Part for unrelated protocol blocks.
+func (b aBlock) attachment() (Part, error) {
+	var image Part
+	switch b.Type {
+	case "image":
+		var src aImageSource
+		if json.Unmarshal(b.Source, &src) != nil {
+			return Part{}, fmt.Errorf("image attachment requires an image source; send an inline image")
+		}
+		image = Part{Kind: Image, MediaType: src.MediaType, Data: src.Data, URL: src.URL}
+	case "input_image", "image_url":
+		var url string
+		if err := json.Unmarshal(b.ImageURL, &url); err != nil {
+			var ref struct {
+				URL string `json:"url"`
+			}
+			if json.Unmarshal(b.ImageURL, &ref) == nil {
+				url = ref.URL
+			}
+		}
+		image = imagePart(url)
+	case "web_fetch_tool_result":
+		// A server-side fetch can include a PDF document alongside its URL.
+		var fetched struct {
+			Type    string `json:"type"`
+			Content aBlock `json:"content"`
+		}
+		if json.Unmarshal(b.Content, &fetched) == nil && fetched.Type == "web_fetch_result" && fetched.Content.Type == "document" && fetched.Content.pdfSource() {
+			return Part{}, fmt.Errorf("unsupported PDF attachment; paste its text or send page images")
+		}
+		return Part{}, nil
+	case "document", "file", "input_file", "container_upload", "audio", "input_audio", "video", "video_url", "input_video", "attachment", "resource", "resource_link":
+		if b.pdfSource() {
+			return Part{}, fmt.Errorf("unsupported PDF attachment; paste its text or send page images")
+		}
+		return Part{}, fmt.Errorf("unsupported %s attachment; send the content as text or an inline image", b.Type)
+	default:
+		return Part{}, nil
+	}
+	if image.Data == "" && image.URL == "" {
+		return Part{}, fmt.Errorf("image attachment has no image data or URL; send an inline image")
+	}
+	if image.MediaType != "" && !strings.HasPrefix(strings.ToLower(image.MediaType), "image/") {
+		return Part{}, fmt.Errorf("image attachment declares a non-image media type; send text or an inline image")
+	}
+	return image, nil
+}
+
+func (b aBlock) pdfSource() bool {
+	var src struct {
+		MediaType string `json:"media_type"`
+	}
+	return json.Unmarshal(b.Source, &src) == nil && strings.EqualFold(src.MediaType, "application/pdf")
 }
 
 // ephemeral marks a prompt-cache breakpoint.
@@ -86,7 +145,11 @@ func parseAnthropic(body []byte) (*Request, error) {
 	if err := json.Unmarshal(body, &a); err != nil {
 		return nil, fmt.Errorf("invalid request: %v", err)
 	}
-	r := &Request{Model: a.Model, System: stringOrText(a.System), MaxTokens: a.MaxTokens,
+	system, _, err := anthropicTextContent(a.System, false)
+	if err != nil {
+		return nil, fmt.Errorf("system: %w", err)
+	}
+	r := &Request{Model: a.Model, System: system, MaxTokens: a.MaxTokens,
 		Temp: a.Temperature, TopP: a.TopP, Stop: a.StopSequences, Stream: a.Stream, Fast: a.Speed == "fast"}
 	r.Safeguards = a.Safeguards
 	if string(r.Safeguards) == "null" {
@@ -98,7 +161,13 @@ func parseAnthropic(body []byte) (*Request, error) {
 	if oc := a.OutputConfig; oc != nil && oc.Format != nil && oc.Format.Type == "json_schema" && len(oc.Format.Schema) > 0 {
 		r.Schema = oc.Format.Schema
 	}
-	for _, m := range a.Messages {
+	// Historical URL images can be part of a verified native conversation.
+	// Only the new user input needs inline bytes for the private image reader.
+	currentUser := len(a.Messages)
+	for currentUser > 0 && a.Messages[currentUser-1].Role == "user" {
+		currentUser--
+	}
+	for i, m := range a.Messages {
 		msg := Message{Role: m.Role}
 		var s string
 		if json.Unmarshal(m.Content, &s) == nil {
@@ -110,21 +179,31 @@ func parseAnthropic(body []byte) (*Request, error) {
 			if err := json.Unmarshal(m.Content, &blocks); err != nil {
 				return nil, fmt.Errorf("invalid message content: %v", err)
 			}
-			for _, b := range blocks {
+			for j, b := range blocks {
 				switch b.Type {
 				case "text":
 					msg.Parts = append(msg.Parts, Part{Kind: Text, Text: b.Text})
-				case "image":
-					if b.Source != nil {
-						msg.Parts = append(msg.Parts, Part{Kind: Image, MediaType: b.Source.MediaType, Data: b.Source.Data, URL: b.Source.URL})
-					}
 				case "tool_use":
 					msg.Parts = append(msg.Parts, Part{Kind: ToolCall, ID: b.ID, Name: b.Name, Args: b.Input})
 				case "tool_result":
-					out, images := toolOutput(b.Content)
+					out, images, err := anthropicTextContent(b.Content, true)
+					if err != nil {
+						return nil, fmt.Errorf("messages[%d].content[%d].tool_result: %w", i, j, err)
+					}
 					msg.Parts = append(msg.Parts, Part{Kind: ToolResult, CallID: b.ToolUseID, Text: out, Images: images, IsError: b.IsError})
 				case "thinking":
 					msg.Parts = append(msg.Parts, Part{Kind: Thinking, Text: b.Thinking, Signature: b.Signature})
+				default:
+					image, err := b.attachment()
+					if err != nil {
+						return nil, fmt.Errorf("messages[%d].content[%d]: %w", i, j, err)
+					}
+					if image.Kind == Image {
+						if i >= currentUser && image.Data == "" && image.URL != "" {
+							return nil, fmt.Errorf("messages[%d].content[%d]: URL image attachments require inline image data", i, j)
+						}
+						msg.Parts = append(msg.Parts, image)
+					}
 				}
 			}
 		}
@@ -331,19 +410,12 @@ func withOutputEffort(body []byte, levels []string) []byte {
 
 // imageBlock is an image as an Anthropic block: inline, or by its URL.
 func imageBlock(p Part) aBlock {
-	b := aBlock{Type: "image"}
-	b.Source = &struct {
-		Type      string `json:"type"`
-		MediaType string `json:"media_type,omitempty"`
-		Data      string `json:"data,omitempty"`
-		URL       string `json:"url,omitempty"`
-	}{}
+	src := aImageSource{Type: "base64", MediaType: p.MediaType, Data: p.Data}
 	if p.URL != "" && p.Data == "" {
-		b.Source.Type, b.Source.URL = "url", p.URL
-	} else {
-		b.Source.Type, b.Source.MediaType, b.Source.Data = "base64", p.MediaType, p.Data
+		src = aImageSource{Type: "url", URL: p.URL}
 	}
-	return b
+	wire, _ := json.Marshal(src)
+	return aBlock{Type: "image", Source: wire}
 }
 
 // buildAnthropic renders a request for an Anthropic-style upstream.

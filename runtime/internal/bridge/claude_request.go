@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -61,30 +62,62 @@ func prepareInteractiveRequest(body []byte, headers http.Header, model string) (
 		}
 	}
 	optIn := interactiveReadOnlyOptInIndex(req)
+	// A recovery candidate validates its choice if it falls back to ordinary routing.
+	if optIn < 0 {
+		if status, err := validateNamedInteractiveToolChoice(req); err != nil {
+			return preparedInteractiveRequest{}, status, err
+		}
+	}
 	return preparedInteractiveRequest{request: req, readOnlyOptIn: optIn}, http.StatusOK, nil
 }
 
+func validateNamedInteractiveToolChoice(req *Request) (int, error) {
+	name, fixed := strings.CutPrefix(req.ToolChoice, "name:")
+	if !fixed || claudeDesktopSuggestion(req) {
+		return http.StatusOK, nil
+	}
+	if name == "" {
+		return http.StatusBadRequest, errors.New("Claude interactive tool_choice requires a non-empty tool name")
+	}
+	if len(toolChoiceTools(req)) > 0 || (req.WebSearch && canSearch() && searchTool(req.Tools).Name == name) {
+		return http.StatusOK, nil
+	}
+	if len(name) <= 64 {
+		return http.StatusBadRequest, fmt.Errorf("Claude interactive tool_choice names an unavailable tool: %q", name)
+	}
+	return http.StatusBadRequest, errors.New("Claude interactive tool_choice must name an available tool")
+}
+
 // The caller releases the outer turn for a qualified recovery request.
-func (b *subscriptionBridge) claimExplicitReadOnlyRecovery(owner, outerSession string, prepared *preparedInteractiveRequest) error {
-	if outerSession == "" || prepared.readOnlyOptIn < 0 {
-		return nil
+func (b *subscriptionBridge) claimExplicitReadOnlyRecovery(owner, outerSession string, prepared *preparedInteractiveRequest) (int, error) {
+	if prepared.readOnlyOptIn < 0 {
+		return http.StatusOK, nil
+	}
+	if outerSession == "" {
+		return validateNamedInteractiveToolChoice(prepared.request)
 	}
 	model := prepared.request.Model
 	eligible, err := b.explicitReadOnlyRecoveryEligible(owner, outerSession, model)
-	if err != nil || !eligible {
-		return err
+	if err != nil {
+		return http.StatusConflict, err
+	}
+	if !eligible {
+		return validateNamedInteractiveToolChoice(prepared.request)
 	}
 	if !b.claimInteractiveOuterTurn(owner, outerSession) {
-		return errors.New("Claude interactive recovery already in flight")
+		return http.StatusConflict, errors.New("Claude interactive recovery already in flight")
 	}
 	eligible, err = b.explicitReadOnlyRecoveryEligible(owner, outerSession, model)
 	if err != nil || !eligible {
 		b.releaseInteractiveOuterTurn(owner, outerSession)
-		return err
+		if err != nil {
+			return http.StatusConflict, err
+		}
+		return validateNamedInteractiveToolChoice(prepared.request)
 	}
 	prepared.explicitReadOnly = true
 	prepared.request = interactiveSanitizeReadOnly(prepared.request)
-	return nil
+	return http.StatusOK, nil
 }
 
 func (b *subscriptionBridge) explicitReadOnlyRecoveryEligible(owner, outerSession, model string) (bool, error) {

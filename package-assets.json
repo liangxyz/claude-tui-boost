@@ -15,28 +15,28 @@
       "kind": "runtime",
       "platform": "darwin",
       "arch": "amd64",
-      "bytes": 12557760
+      "bytes": 12570224
     },
     {
       "path": "bin/magpie-tui-runtime.darwin-arm64",
       "kind": "runtime",
       "platform": "darwin",
       "arch": "arm64",
-      "bytes": 11727570
+      "bytes": 11727746
     },
     {
       "path": "bin/magpie-tui-runtime.linux-amd64",
       "kind": "runtime",
       "platform": "linux",
       "arch": "amd64",
-      "bytes": 12316090
+      "bytes": 12331219
     },
     {
       "path": "bin/magpie-tui-runtime.linux-arm64",
       "kind": "runtime",
       "platform": "linux",
       "arch": "arm64",
-      "bytes": 11409446
+      "bytes": 11412671
     },
     {
       "path": "bin/magpie-tui-mcp-helper.darwin-amd64",
