@@ -69,6 +69,10 @@ For Docker, preserve the existing `/config` mount and enable `init: true` (Compo
 
 `package-assets.json` is the fork's executable inventory: package/toolchain version, target format/architecture and byte counts. Packing checks inventory completeness, regular executable files and target headers; Linux startup and installation behavior are checked separately. Content digests are outside this fork's packaging contract. Cross-compiled macOS and arm64 artifacts still require native-environment acceptance for those targets.
 
+## PDF attachments
+
+On builds with the private PDF reader, attach the original PDF along with your question. Install Poppler on the machine running the Runtime (`poppler-utils` on Debian/Ubuntu or WSL, `brew install poppler` on macOS). Claude can request the page count, read a numbered page as text, or view its rendered image for charts and scans. Page numbering starts at 1. Each running conversation receives only the PDF bytes supplied in its request history; include the attachment in history when using the Messages API for follow-up questions.
+
 ## Upstream quick start (v0.2.18 reference)
 
 **Requirements:** Magpie with GitHub plugin support; official Claude Code CLI **2.1.268+**; macOS, Linux (arm64/x64), or Windows with WSL2 (having `bun`, `tmux` and `claude` inside the default WSL2 distribution). The login flow can prepare tmux; on Windows, the plugin automatically bridges into WSL2 via `wsl.exe`. Install on the **machine running Magpie and Claude Code** (including a VPS), not just on a remote client.

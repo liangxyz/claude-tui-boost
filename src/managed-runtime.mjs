@@ -571,7 +571,10 @@ export function createManagedHooks({
       async models(provider, { auth } = {}) {
         const spec = auth?.type === "api" ? decodeKey(auth.key) : null;
         if (!spec) return provider.models ?? {};
-        return Object.fromEntries(spec.models.map(id => [id, { id, name: id }]));
+        return Object.fromEntries(spec.models.map(id => [id, {
+          id, name: id,
+          capabilities: { attachment: true, input: { text: true, image: true, pdf: true }, output: { text: true } },
+        }]));
       },
     },
   };

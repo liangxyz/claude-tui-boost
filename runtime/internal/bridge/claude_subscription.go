@@ -215,6 +215,7 @@ type subscriptionRun struct {
 	// Claude retrieves them through interactiveImageTool; they are never
 	// exposed as files or as client-visible tool calls.
 	images map[string]Part
+	pdfs   claudePDFs
 	// historyArchive holds this native run's private paginated import.
 	historyArchive *claudeHistoryArchive
 
@@ -3201,6 +3202,10 @@ func (b *subscriptionBridge) mcpCall(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, mcpToolResult{IsError: true, Content: []map[string]any{{"type": "text", "text": "This is a read-only recovery turn; no tools are available. Answer in text only."}}})
 		return
 	}
+	if run.interactive && call.Name == interactivePDFTool {
+		run.servePDF(w, r, call.Arguments)
+		return
+	}
 	if run.interactive && call.Name == interactiveArchiveTool {
 		run.serveClaudeHistoryArchive(w, call.Arguments)
 		return
@@ -3671,6 +3676,7 @@ func (b *subscriptionBridge) removeRun(run *subscriptionRun) {
 	releaseWork := run.releaseWork
 	run.releaseWork = nil
 	run.historyArchive = nil
+	run.pdfs = nil
 	run.mu.Unlock()
 	if !shelved {
 		removeSession(sessions, sid)
@@ -3996,6 +4002,15 @@ func (rt *runtimeTUI) servePreparedMessagesInner(w http.ResponseWriter, r *http.
 			}
 		}
 	}
+	if run != nil && run.interactive {
+		run.mu.Lock()
+		originals := run.pdfs
+		run.mu.Unlock()
+		if !req.pdfs.extends(originals) {
+			msg := "PDF attachments changed during a live tool handoff; resend the original document history"
+			return writeError(w, from, http.StatusConflict, msg), msg
+		}
+	}
 	if run != nil && !run.claimResume() {
 		msg := "the agent's turn is already being resumed"
 		return writeError(w, from, http.StatusConflict, msg), msg
@@ -4131,6 +4146,15 @@ func (rt *runtimeTUI) servePreparedMessagesInner(w http.ResponseWriter, r *http.
 			}
 		}
 		if err == nil && events == nil {
+			if run.interactive && !run.readOnlyRecovery {
+				run.mu.Lock()
+				hadPDF := len(run.pdfs) > 0
+				run.pdfs = req.pdfs
+				if !hadPDF && len(run.pdfs) > 0 {
+					more = run.interactiveToolsLocked(req)
+				}
+				run.mu.Unlock()
+			}
 			events, err = run.continueWith(results, more)
 		}
 		if err == nil && userContextNonce != "" {

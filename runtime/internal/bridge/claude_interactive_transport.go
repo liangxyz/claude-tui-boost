@@ -669,6 +669,7 @@ func claudeDesktopSuggestion(req *Request) bool {
 
 func claudeDesktopSuggestionRequest(req *Request) *Request {
 	out := *req
+	out.pdfs = nil
 	out.System = ""
 	out.Tools = nil
 	out.ToolChoice = ""
@@ -1061,7 +1062,7 @@ func interactiveTools(req *Request, hasImages bool) []bridgeTool {
 	tools := bridgeTools(req)
 	kept := tools[:0]
 	for _, tool := range tools {
-		if tool.Name != interactiveArchiveTool && (!hasImages || tool.Name != interactiveImageTool) {
+		if tool.Name != interactiveArchiveTool && tool.Name != interactivePDFTool && (!hasImages || tool.Name != interactiveImageTool) {
 			kept = append(kept, tool)
 		}
 	}
@@ -1071,6 +1072,9 @@ func interactiveTools(req *Request, hasImages bool) []bridgeTool {
 			Description: "View an image attached to the current conversation. Call this tool with the attachment id shown in the prompt before answering questions that depend on that image's contents.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}`),
 		})
+	}
+	if len(req.pdfs) > 0 {
+		kept = append(kept, claudePDFTool())
 	}
 	if req.historyArchive != nil {
 		kept = append(kept, claudeHistoryArchiveTool())
@@ -1292,6 +1296,10 @@ func (b *subscriptionBridge) startInteractiveOneTurn(ctx context.Context, req *R
 }
 
 func (b *subscriptionBridge) startInteractiveResumeTurn(ctx context.Context, req *Request, model, configDir, owner, outerSession string, saved interactiveSessionEntry, since []Message, contextChanged bool) (*subscriptionRun, <-chan Event, error) {
+	// A saved transcript contains document numbers, not the original bytes.
+	if len(req.pdfs) != 0 {
+		return nil, nil, errors.New("cannot resume a saved PDF reference; start a fresh turn with the original document")
+	}
 	if saved.SessionID == "" || outerSession == "" {
 		return nil, nil, errors.New("Claude interactive migration: persisted resume has no inner or outer session")
 	}
@@ -1316,6 +1324,10 @@ func (b *subscriptionBridge) startInteractiveWithPrompt(ctx context.Context, req
 func (b *subscriptionBridge) startInteractiveWithPromptImages(ctx context.Context, req *Request, model, configDir, owner, outerSession, prompt, resumeID string, images map[string]Part, readOnly bool) (*subscriptionRun, <-chan Event, error) {
 	if !readOnly {
 		req, prompt = prepareClaudeHistoryArchivePrompt(req, prompt)
+	} else if len(req.pdfs) > 0 {
+		copy := *req
+		copy.pdfs = nil // tool-free recovery never exposes original documents
+		req = &copy
 	}
 	bridge, err := interactiveBridgeExecutable()
 	if err != nil {
@@ -1529,8 +1541,8 @@ func (b *subscriptionBridge) startInteractiveWithPromptImages(ctx context.Contex
 		}(),
 		outerSession: outerSession, threadKey: firstWords(req), sessionID: resumeID, images: images,
 		handoffScope:   req.handoffScope,
-		historyArchive: req.historyArchive,
-		searchName:     req.SearchTool, schema: len(req.Schema) > 0, readOnlyRecovery: readOnly,
+		historyArchive: req.historyArchive, pdfs: req.pdfs,
+		searchName: req.SearchTool, schema: len(req.Schema) > 0, readOnlyRecovery: readOnly,
 		safeguards: bytes.Clone(req.Safeguards), safeguardBeta: req.SafeguardBeta, cacheMarked: cacheMarked}
 	if b.toolJournal != nil && os.Getenv("MAGPIE_CLAUDE_FIRST_TURN_ANCHOR") == "1" &&
 		outerSession != "" && resumeID == "" && !readOnly && len(req.Messages) == 1 && req.Messages[0].Role == "user" {

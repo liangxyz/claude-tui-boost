@@ -46,6 +46,11 @@ func prepareInteractiveRequest(body []byte, headers http.Header, model string) (
 	if err := validateInteractiveOutboundCredentials(body, headers); err != nil {
 		return preparedInteractiveRequest{}, http.StatusBadRequest, err
 	}
+	for _, tool := range req.Tools {
+		if tool.Name == interactivePDFTool {
+			return preparedInteractiveRequest{}, http.StatusBadRequest, fmt.Errorf("tool name %q is reserved for the PDF reader", tool.Name)
+		}
+	}
 	if claudeDesktopCompaction(req) {
 		req = claudeDesktopCompactionRequest(req)
 	}
@@ -64,11 +69,25 @@ func prepareInteractiveRequest(body []byte, headers http.Header, model string) (
 	optIn := interactiveReadOnlyOptInIndex(req)
 	// A recovery candidate validates its choice if it falls back to ordinary routing.
 	if optIn < 0 {
-		if status, err := validateNamedInteractiveToolChoice(req); err != nil {
+		if status, err := validateOrdinaryInteractiveInputs(req); err != nil {
 			return preparedInteractiveRequest{}, status, err
 		}
 	}
 	return preparedInteractiveRequest{request: req, readOnlyOptIn: optIn}, http.StatusOK, nil
+}
+
+// Run PDF preflight only for paths that can actually offer the reader.
+// A recovery candidate falling back to ordinary routing is checked here too.
+func validateOrdinaryInteractiveInputs(req *Request) (int, error) {
+	if status, err := validateNamedInteractiveToolChoice(req); err != nil {
+		return status, err
+	}
+	if len(req.pdfs) > 0 && !claudeDesktopSuggestion(req) && (!claudeDesktopCompaction(req) || claudeHistoryImportEnabled()) {
+		if err := pdfDependencies(); err != nil {
+			return http.StatusServiceUnavailable, err
+		}
+	}
+	return http.StatusOK, nil
 }
 
 func validateNamedInteractiveToolChoice(req *Request) (int, error) {
@@ -94,7 +113,7 @@ func (b *subscriptionBridge) claimExplicitReadOnlyRecovery(owner, outerSession s
 		return http.StatusOK, nil
 	}
 	if outerSession == "" {
-		return validateNamedInteractiveToolChoice(prepared.request)
+		return validateOrdinaryInteractiveInputs(prepared.request)
 	}
 	model := prepared.request.Model
 	eligible, err := b.explicitReadOnlyRecoveryEligible(owner, outerSession, model)
@@ -102,7 +121,7 @@ func (b *subscriptionBridge) claimExplicitReadOnlyRecovery(owner, outerSession s
 		return http.StatusConflict, err
 	}
 	if !eligible {
-		return validateNamedInteractiveToolChoice(prepared.request)
+		return validateOrdinaryInteractiveInputs(prepared.request)
 	}
 	if !b.claimInteractiveOuterTurn(owner, outerSession) {
 		return http.StatusConflict, errors.New("Claude interactive recovery already in flight")
@@ -113,7 +132,7 @@ func (b *subscriptionBridge) claimExplicitReadOnlyRecovery(owner, outerSession s
 		if err != nil {
 			return http.StatusConflict, err
 		}
-		return validateNamedInteractiveToolChoice(prepared.request)
+		return validateOrdinaryInteractiveInputs(prepared.request)
 	}
 	prepared.explicitReadOnly = true
 	prepared.request = interactiveSanitizeReadOnly(prepared.request)

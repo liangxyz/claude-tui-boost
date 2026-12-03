@@ -118,7 +118,7 @@ func (r *subscriptionRun) serveClaudeHistoryArchive(w http.ResponseWriter, args 
 }
 
 func interactivePrivateTool(name string) bool {
-	return name == interactiveImageTool || name == interactiveArchiveTool
+	return name == interactiveImageTool || name == interactiveArchiveTool || name == interactivePDFTool
 }
 
 // Caller holds r.mu. A client's refreshed tool list retains this run's private
@@ -126,6 +126,7 @@ func interactivePrivateTool(name string) bool {
 func (r *subscriptionRun) interactiveToolsLocked(req *Request) []bridgeTool {
 	current := *req
 	current.historyArchive = r.historyArchive
+	current.pdfs = r.pdfs
 	return interactiveTools(&current, len(r.images) > 0 && !r.readOnlyRecovery)
 }
 

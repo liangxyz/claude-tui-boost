@@ -69,6 +69,10 @@ Docker 部署保持现有 `/config` 挂载；重建容器时可启用 Compose �
 
 `package-assets.json` 记录版本、Go 工具链、文件种类、平台/架构与字节数。打包检查覆盖清单完整性、普通可执行文件及平台文件头；Linux 启动行为另行实测。该 fork 采用零内容摘要操作的打包约定。macOS 与 arm64 产物为交叉构建，相应真实平台运行效果留待目标环境验证。
 
+## PDF 原件
+
+使用含 PDF 阅读器的构建时，在 Magpie 上传原始 PDF，随文件提问即可，例如「第 2 页图表里哪根柱子最高？」先在运行 Runtime 的环境安装 Poppler：Debian／Ubuntu／WSL 使用 `poppler-utils`，macOS 使用 `brew install poppler`。当前 Claude 会话可以查询总页数、提取某页文字，或读取该页的渲染图。页码从 1 开始。直接使用 Messages API 时，后续提问请在消息历史中保留原附件；每次运行只可以读取本次请求携带的文件。
+
 ## 上游 v0.2.18 安装参考
 
 **环境要求：** 支持 GitHub 插件安装的 Magpie、官方 Claude Code CLI **2.1.268 或更新版本**，系统为 macOS、Linux（arm64、x64）或启用了 WSL2 的 Windows（默认 WSL2 发行版内需有 `bun`、`tmux` 与 `claude`）。连接向导可以自动准备 tmux；在 Windows 上，插件通过 `wsl.exe` 自动桥接进 WSL2 运行。**插件和 Claude Code 必须安装在运行 Magpie 的同一台主机**，VPS 用户应在 VPS 上操作。

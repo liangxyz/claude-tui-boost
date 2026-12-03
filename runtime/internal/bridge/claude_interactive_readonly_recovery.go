@@ -229,6 +229,7 @@ func interactiveReadOnlyOptInIndex(req *Request) int {
 // a context change and re-advertises its real tools.
 func interactiveSanitizeReadOnly(req *Request) *Request {
 	out := *req
+	out.pdfs = nil
 	out.Tools = nil
 	out.ToolChoice = ""
 	out.WebSearch = false

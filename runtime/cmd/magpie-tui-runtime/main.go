@@ -370,7 +370,8 @@ func reuseOrGenerateKey(path string) (string, error) {
 func modelsJSONMap(models map[string]string) map[string]any {
 	out := make(map[string]any, len(models))
 	for id, name := range models {
-		out[id] = map[string]any{"name": name}
+		out[id] = map[string]any{"name": name, "attachment": true,
+			"modalities": map[string]any{"input": []string{"text", "image", "pdf"}, "output": []string{"text"}}}
 	}
 	return out
 }

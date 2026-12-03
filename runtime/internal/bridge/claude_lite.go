@@ -83,6 +83,12 @@ func (rt *runtimeTUI) serveLite(w http.ResponseWriter, r *http.Request, model, o
 	// history asked under another system prompt, tools or settings is run.
 	req.replayKey = liteReplayKey(owner, req)
 	if completed, ok := rt.bridge.liteCompletedToolTurn(owner, outerSession, req); ok {
+		if completed.hadPDF || len(req.pdfs) > 0 {
+			// The completed turn retained only references, so the supplied PDFs
+			// cannot be proven identical. Neither replay the answer nor the tools.
+			msg := "PDF tool results for this turn were already delivered; send a new user message with the document to continue"
+			return writeError(w, protoAnthropic, http.StatusConflict, msg), msg
+		}
 		// The original native run already returned a complete answer.
 		// Return precisely that answer; starting another native inference
 		// could generate the same tool_use a second time.
@@ -182,8 +188,9 @@ func (rt *runtimeTUI) serveLite(w http.ResponseWriter, r *http.Request, model, o
 }
 
 type liteCompletedTurn struct {
-	key   string
-	reply string
+	key    string
+	reply  string
+	hadPDF bool // the cached answer may depend on original bytes released with the turn
 }
 
 // liteReplayKey is the whole request a completed reply answered: turnKey's
@@ -214,7 +221,7 @@ func (b *subscriptionBridge) noteLiteCompletedToolTurn(owner, outerSession strin
 	if len(reply) != 0 {
 		answered = reply[0]
 	}
-	b.liteCompleted[key] = liteCompletedTurn{key: liteReplayKey(owner, req), reply: answered}
+	b.liteCompleted[key] = liteCompletedTurn{key: liteReplayKey(owner, req), reply: answered, hadPDF: len(req.pdfs) > 0}
 }
 
 func (b *subscriptionBridge) liteToolTurnWasDelivered(owner, outerSession string, req *Request) bool {
@@ -407,7 +414,9 @@ func (b *subscriptionBridge) startLite(ctx context.Context, req *Request, model,
 		if err != nil {
 			return nil, nil, err
 		}
-		if savedOK && !saved.Dirty && (saved.Model == "" || saved.Model == model) {
+		// Checkpoints retain PDF references, never the original bytes. A new
+		// PDF-bearing turn rebuilds from the supplied history and originals.
+		if savedOK && !saved.Dirty && len(req.pdfs) == 0 && (saved.Model == "" || saved.Model == model) {
 			if saved, since, status := b.restoreInteractiveSession(owner, outerSession, req); liteRestoreVerifiedPrefix(owner, req, saved, status) {
 				b.anchorOuterThread(owner, outerSession, req)
 				contextChanged := saved.ContextKey != "" && saved.ContextKey != turnKey(owner, req, nil)
@@ -544,7 +553,7 @@ func (b *subscriptionBridge) liteParkedBranch(owner, outerSession, model string,
 	b.mu.Unlock()
 	// Explicit import rebuilds late results from the client's complete
 	// history through liteSeed, using the same archive as other new sessions.
-	if run == nil || claudeHistoryImportEnabled() {
+	if run == nil || len(req.pdfs) > 0 || claudeHistoryImportEnabled() {
 		return "", "", nil, false
 	}
 	run.mu.Lock()

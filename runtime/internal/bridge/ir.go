@@ -97,6 +97,7 @@ type Request struct {
 	seedHistory []Message
 	// historyArchive is the oversized import's private, run-local MCP input.
 	historyArchive *claudeHistoryArchive
+	pdfs           claudePDFs // inline originals available only to the current request/run
 	// replayKey is the request as it arrived (liteReplayKey), kept before
 	// serveLite adds its own tools so the reply is recorded under it too.
 	replayKey string
@@ -430,7 +431,7 @@ func text(parts []Part) string {
 
 // anthropicTextContent reads a system prompt or tool result. Tool results can
 // carry images alongside their text; a system prompt has only a text channel.
-func anthropicTextContent(raw json.RawMessage, allowImages bool) (string, []Part, error) {
+func anthropicTextContent(raw json.RawMessage, allowImages bool, pdfs *claudePDFs) (string, []Part, error) {
 	if len(raw) == 0 {
 		return "", nil, nil
 	}
@@ -454,15 +455,21 @@ func anthropicTextContent(raw json.RawMessage, allowImages bool) (string, []Part
 			}
 			text.WriteString("Tool " + b.ToolName + " is loaded and can be called now.")
 		default:
-			image, err := b.attachment()
+			part, err := b.attachment(pdfs)
 			if err != nil {
 				return "", nil, fmt.Errorf("content[%d]: %w", i, err)
 			}
-			if image.Kind == Image {
+			switch part.Kind {
+			case Text: // reference to the original private PDF
+				if !allowImages {
+					return "", nil, fmt.Errorf("content[%d]: send the PDF in a user message", i)
+				}
+				text.WriteString(part.Text)
+			case Image:
 				if !allowImages {
 					return "", nil, fmt.Errorf("content[%d]: send the image in a user message", i)
 				}
-				images = append(images, image)
+				images = append(images, part)
 			}
 		}
 	}

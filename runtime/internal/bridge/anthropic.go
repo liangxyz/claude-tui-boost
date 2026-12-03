@@ -42,9 +42,9 @@ type aBlock struct {
 	CacheControl map[string]string `json:"cache_control,omitempty"`
 }
 
-// attachment returns an image the Runtime can carry, a client error for
-// unsupported attachments, or an empty Part for unrelated protocol blocks.
-func (b aBlock) attachment() (Part, error) {
+// attachment returns an inline image or a private PDF reference. Other media
+// have an explicit error; unrelated protocol blocks retain their old behavior.
+func (b aBlock) attachment(pdfs *claudePDFs) (Part, error) {
 	var image Part
 	switch b.Type {
 	case "image":
@@ -71,12 +71,17 @@ func (b aBlock) attachment() (Part, error) {
 			Content aBlock `json:"content"`
 		}
 		if json.Unmarshal(b.Content, &fetched) == nil && fetched.Type == "web_fetch_result" && fetched.Content.Type == "document" && fetched.Content.pdfSource() {
-			return Part{}, fmt.Errorf("unsupported PDF attachment; paste its text or send page images")
+			return pdfs.attach(fetched.Content.Source)
 		}
 		return Part{}, nil
-	case "document", "file", "input_file", "container_upload", "audio", "input_audio", "video", "video_url", "input_video", "attachment", "resource", "resource_link":
+	case "document":
 		if b.pdfSource() {
-			return Part{}, fmt.Errorf("unsupported PDF attachment; paste its text or send page images")
+			return pdfs.attach(b.Source)
+		}
+		return Part{}, fmt.Errorf("unsupported document source; send an inline base64 application/pdf document, text or page images")
+	case "file", "input_file", "container_upload", "audio", "input_audio", "video", "video_url", "input_video", "attachment", "resource", "resource_link":
+		if b.pdfSource() {
+			return Part{}, fmt.Errorf("send this PDF as an inline base64 document block")
 		}
 		return Part{}, fmt.Errorf("unsupported %s attachment; send the content as text or an inline image", b.Type)
 	default:
@@ -145,11 +150,12 @@ func parseAnthropic(body []byte) (*Request, error) {
 	if err := json.Unmarshal(body, &a); err != nil {
 		return nil, fmt.Errorf("invalid request: %v", err)
 	}
-	system, _, err := anthropicTextContent(a.System, false)
+	var pdfs claudePDFs
+	system, _, err := anthropicTextContent(a.System, false, &pdfs)
 	if err != nil {
 		return nil, fmt.Errorf("system: %w", err)
 	}
-	r := &Request{Model: a.Model, System: system, MaxTokens: a.MaxTokens,
+	r := &Request{Model: a.Model, System: system, MaxTokens: a.MaxTokens, pdfs: pdfs,
 		Temp: a.Temperature, TopP: a.TopP, Stop: a.StopSequences, Stream: a.Stream, Fast: a.Speed == "fast"}
 	r.Safeguards = a.Safeguards
 	if string(r.Safeguards) == "null" {
@@ -186,7 +192,7 @@ func parseAnthropic(body []byte) (*Request, error) {
 				case "tool_use":
 					msg.Parts = append(msg.Parts, Part{Kind: ToolCall, ID: b.ID, Name: b.Name, Args: b.Input})
 				case "tool_result":
-					out, images, err := anthropicTextContent(b.Content, true)
+					out, images, err := anthropicTextContent(b.Content, true, &r.pdfs)
 					if err != nil {
 						return nil, fmt.Errorf("messages[%d].content[%d].tool_result: %w", i, j, err)
 					}
@@ -194,15 +200,15 @@ func parseAnthropic(body []byte) (*Request, error) {
 				case "thinking":
 					msg.Parts = append(msg.Parts, Part{Kind: Thinking, Text: b.Thinking, Signature: b.Signature})
 				default:
-					image, err := b.attachment()
+					attachment, err := b.attachment(&r.pdfs)
 					if err != nil {
 						return nil, fmt.Errorf("messages[%d].content[%d]: %w", i, j, err)
 					}
-					if image.Kind == Image {
-						if i >= currentUser && image.Data == "" && image.URL != "" {
+					if attachment.Kind != "" {
+						if attachment.Kind == Image && i >= currentUser && attachment.Data == "" && attachment.URL != "" {
 							return nil, fmt.Errorf("messages[%d].content[%d]: URL image attachments require inline image data", i, j)
 						}
-						msg.Parts = append(msg.Parts, image)
+						msg.Parts = append(msg.Parts, attachment)
 					}
 				}
 			}
