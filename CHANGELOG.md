@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.20-fork.4: PDF attachments and request validation
+
+- Let the active Claude session read the page count, page text or page image of an original inline PDF via a run-scoped reader. PDF reads use Poppler on the Runtime host.
+- Return an explicit error for unsupported attachments and missing named tool choices before starting a model turn.
+
 ## 0.2.20-fork.3 — request guards, Runtime lifecycle and WSL launch fixes
 
 - Run credential interception, request validation, safeguards beta resolution and explicit read-only recovery detection in one shared step before the lite/inner split. Explicit read-only recovery qualifies with a matching dirty checkpoint; other marker requests keep the ordinary route and their tools.

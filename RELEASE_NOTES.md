@@ -1,3 +1,15 @@
+# v0.2.20-fork.4: Read original PDF attachments
+
+Attach a PDF in Magpie and ask about a specific page. The Runtime keeps the original bytes for the current run; its private reader returns the page count, text from one page, or a rendered page image for scans, tables and charts. Pages are numbered from 1. When using the Messages API for a follow-up question, keep the original attachment in the conversation history.
+
+**Setup:** Install Poppler where the Runtime runs: `sudo apt-get install poppler-utils` on Debian/Ubuntu (inside the distribution for WSL), or `brew install poppler` on macOS. A text-only request needs no Poppler. Update `github:liangxyz/claude-tui-boost` in Magpie at an idle point and confirm package version `0.2.20-fork.4`.
+
+**Input errors:** Unsupported attachments and explicit tool choices naming a missing tool now return a client error before model startup, for both streamed and ordinary requests.
+
+**Verification:** A two-page fixture went through the bundled MCP helper and the Runtime reader. Page 1 returned its unique text; image mode returned page 2 as a PNG with its three colored bars intact. An unrelated run and a closed run could not read the document. This verifies the reader path; a live Claude answer after uploading through the Magpie web UI was not part of the local check.
+
+## Previous fork version
+
 # v0.2.20-fork.3 — request guards, Runtime lifecycle and WSL launch fixes
 
 Install or update `github:liangxyz/claude-tui-boost` and confirm package version `0.2.20-fork.3`. This release changes the Go Runtime and the managed JavaScript, and ships all eight Linux/macOS, amd64/arm64 Runtime and MCP Helper executables rebuilt from this source with Go 1.27.2.

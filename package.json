@@ -1,6 +1,6 @@
 {
   "name": "magpie-claude-tui-plugin",
-  "version": "0.2.20-fork.3",
+  "version": "0.2.20-fork.4",
   "description": "Claude TUI Boost：通过真实 Claude Code 交互式 TUI 接入 Magpie/OpenCode（支持 macOS、Linux 与 Windows WSL2），单组 Opus 5.5 对照测得约 1.8～2 倍额度使用效率。",
   "type": "module",
   "main": "./index.mjs",
