@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { access, chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { constants, lstatSync, realpathSync } from 'node:fs';
-import { delimiter, dirname, join, resolve, sep } from 'node:path';
+import { delimiter, dirname, join, posix, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isPrivateFileMode, resolveWslPaths } from './wsl.mjs';
 
@@ -111,9 +111,13 @@ export async function beginFirstConnect({ home, stateRoot, env, os = process.pla
   const [targetHome, targetSession, targetRunner, targetSshLogin] = isWin ? await resolveWslPaths(paths, { env }) : paths;
   const targetConfigFile = isWin ? `${targetSession}/setup.json` : configFile;
   const targetProfile = isWin ? `${targetSession}/claude` : profile;
-  const targetEnv = isWin
-    ? { ...clean, HOME: targetHome, PATH: '$HOME/.bun/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin' }
-    : clean;
+  const targetEnv = isWin ? { ...clean, HOME: targetHome } : clean;
+  if (isWin) {
+    // The runner uses the mapped home, while its tools live in the WSL user's home.
+    const tools = [wslInfo?.claude, wslInfo?.tmux, wslInfo?.bun, wslInfo?.node];
+    const dirs = tools.filter(path => path && posix.isAbsolute(path)).map(path => posix.dirname(path));
+    targetEnv.PATH = [...new Set([...dirs, '/usr/local/bin', '/usr/bin', '/bin'])].join(':');
+  }
   const config = {
     v: 1,
     home: targetHome,
@@ -130,7 +134,7 @@ export async function beginFirstConnect({ home, stateRoot, env, os = process.pla
   // again with env -i. Proxy/certificate values stay in the private config,
   // never in terminal command text or process argv.
   const targetExec = isWin ? (wslInfo?.bun || wslInfo?.node || 'bun') : process.execPath;
-  const prefix = ['/usr/bin/env', '-i', `HOME=${targetHome}`, `PATH=${isWin ? '/usr/local/bin:/usr/bin:/bin' : clean.PATH}`, targetExec];
+  const prefix = ['/usr/bin/env', '-i', `HOME=${targetHome}`, `PATH=${targetEnv.PATH}`, targetExec];
   let command = [...prefix, targetRunner, targetConfigFile].map(shellQuote).join(' ');
   let opened = false;
   try { opened = await terminal(command, clean, { os }); } catch { /* Display a manual fallback instead of losing the flow. */ }
