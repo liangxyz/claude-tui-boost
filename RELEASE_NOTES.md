@@ -1,3 +1,17 @@
+# v0.2.20-fork.5: Reliable retries and streaming replies
+
+Update `github:liangxyz/claude-tui-boost` in Magpie when active turns have finished. Confirm package version `0.2.20-fork.5` and restart the plugin hosts together so the bundled Runtime and wrapper are updated as a unit.
+
+- Matching tool-result retries recheck the completed reply after waiting for the conversation. At capacity, adding a conversation now evicts only the oldest completion; refreshing an existing entry keeps the others.
+- Ordinary streamed answers are marked delivered after the final SSE frame is written and flushed. Tool handoffs stay ready for immediate continuation.
+- Before streaming starts, quota failures use HTTP 429. Once a keepalive has committed HTTP 200, clients should check the SSE `error` event for the rate-limit status.
+- Repeated page reads reuse the validated page count for the same PDF within a run. Poppler is still required for PDF attachments.
+- Windows hosts use the WSL distribution’s drive mappings. The dependency checker resolves `zod` from the wrapper, including installations with a shared parent `node_modules`.
+
+Linux and macOS Runtime and MCP Helper binaries are included for amd64 and arm64. Windows uses the Linux binaries inside WSL2. Native macOS, arm64 and Windows/WSL2 execution and live Claude account switching require separate platform verification.
+
+## Previous fork version
+
 # v0.2.20-fork.4: Read original PDF attachments
 
 Attach a PDF in Magpie and ask about a specific page. The Runtime keeps the original bytes for the current run; its private reader returns the page count, text from one page, or a rendered page image for scans, tables and charts. Pages are numbered from 1. When using the Messages API for a follow-up question, keep the original attachment in the conversation history.

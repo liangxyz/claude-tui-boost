@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"os/exec"
+	"sync"
 )
 
 const interactivePDFTool = "magpie_read_pdf"
@@ -15,7 +16,13 @@ const interactivePDFTool = "magpie_read_pdf"
 // Original bytes stay outside prompts and native transcript seeds. As with
 // Messages history itself, document numbers follow their order on the wire.
 // The authenticated run token selects the document table for every read.
-type claudePDFs [][]byte
+type claudePDFs []*claudePDF
+
+type claudePDF struct {
+	data  []byte
+	mu    sync.Mutex
+	pages int
+}
 
 func (docs *claudePDFs) attach(source json.RawMessage) (Part, error) {
 	var src aImageSource
@@ -26,7 +33,7 @@ func (docs *claudePDFs) attach(source json.RawMessage) (Part, error) {
 	if err != nil || !bytes.HasPrefix(data, []byte("%PDF-")) {
 		return Part{}, errors.New("invalid base64 PDF attachment or missing PDF header")
 	}
-	*docs = append(*docs, data)
+	*docs = append(*docs, &claudePDF{data: data})
 	marker := fmt.Sprintf("\n[Attached PDF document %d. Read this document using ", len(*docs)) + "mcp__magpie__" + interactivePDFTool + " before answering about its contents. Use info for the page count, text for page text, and image for layout, charts or scans. Cite the pages you read.]\n"
 	return Part{Kind: Text, Text: marker}, nil
 }
@@ -52,30 +59,31 @@ func (r *subscriptionRun) servePDF(w http.ResponseWriter, req *http.Request, arg
 		Page     int    `json:"page"`
 		Mode     string `json:"mode"`
 	}
-	var data []byte
+	var doc *claudePDF
 	if json.Unmarshal(args, &in) == nil {
 		r.mu.Lock()
 		if !r.closed && !r.readOnlyRecovery && in.Document > 0 && in.Document <= len(r.pdfs) {
-			data = r.pdfs[in.Document-1]
+			doc = r.pdfs[in.Document-1]
 		}
 		r.mu.Unlock()
 	}
-	if data == nil {
+	if doc == nil {
 		writeJSON(w, http.StatusOK, mcpToolResult{IsError: true, Content: []map[string]any{{"type": "text", "text": "PDF document unavailable for this run"}}})
 		return
 	}
-	writeJSON(w, http.StatusOK, readClaudePDF(req.Context(), data, in.Page, in.Mode))
+	writeJSON(w, http.StatusOK, doc.read(req.Context(), in.Page, in.Mode))
 }
 
 // A continuation can append PDFs but cannot redirect a live document handle.
-func (docs claudePDFs) extends(originals claudePDFs) bool {
+func (docs claudePDFs) reusePrefix(originals claudePDFs) bool {
 	if len(docs) < len(originals) {
 		return false
 	}
 	for i, original := range originals {
-		if !bytes.Equal(original, docs[i]) {
+		if !bytes.Equal(original.data, docs[i].data) {
 			return false
 		}
 	}
+	copy(docs, originals)
 	return true
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.20-fork.5: Retry, stream and installation fixes
+
+- Recheck tool replies after session waits and evict one old completion at capacity.
+- Handle SSE write failures and report late quota errors in the stream.
+- Reuse verified PDF page counts across reads of the same document in a run.
+- Resolve custom WSL mounts and hoisted wrapper dependencies.
+
 ## 0.2.20-fork.4: PDF attachments and request validation
 
 - Let the active Claude session read the page count, page text or page image of an original inline PDF via a run-scoped reader. PDF reads use Poppler on the Runtime host.

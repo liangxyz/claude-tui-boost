@@ -5,6 +5,7 @@
 // services or any root-owned resource.
 import { spawnSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -85,18 +86,17 @@ hasRuntimeBin || hasRuntimeSrc
   ? ok("runtime-entry", hasRuntimeBin ? "prebuilt binary present" : "extracted runtime entry present")
   : fail("runtime-entry", "no packaged runtime: bin/magpie-tui-runtime and runtime/cmd/magpie-tui-runtime both missing");
 
-// Vendored Wrapper (claude-bridge-magpie) is shipped in the package; its
-// only non-node/bun dep is zod, pinned in root package.json dependencies and
-// packed via bundleDependencies, so the Wrapper resolves it through the
-// package's own node_modules after install. bun must run the .ts entry.
+// Resolve from the wrapper so shared and package-local installations both work.
 const bridgeCli = join(root, "vendor/claude-bridge-magpie/src/cli.ts");
-const zodPkg = join(root, "node_modules/zod/package.json");
 existsSync(bridgeCli)
   ? ok("bridge-wrapper", "vendored claude-bridge-magpie cli.ts present")
   : fail("bridge-wrapper", "vendor/claude-bridge-magpie/src/cli.ts missing from package");
-existsSync(zodPkg)
-  ? ok("bridge-dep-zod", "bundled zod dependency present (root node_modules)")
-  : fail("bridge-dep-zod", "bundled zod missing — package root node_modules/zod absent");
+try {
+  createRequire(bridgeCli).resolve("zod");
+  ok("bridge-dep-zod", "wrapper can resolve zod");
+} catch {
+  fail("bridge-dep-zod", "wrapper cannot resolve zod; install the plugin dependencies");
+}
 if (process.platform !== "win32") probe("bun", "bun", ["--version"], /^\d+\.\d+/);
 
 if (failures.length) {

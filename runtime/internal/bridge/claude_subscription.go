@@ -1599,19 +1599,8 @@ func (r *subscriptionRun) letGoFor(segment <-chan Event) {
 			r.mu.Unlock()
 			return // this exact stream was already detached
 		}
-		r.parkedAt = time.Now()
 		r.abandonedByClient = true
-		final := len(r.asked) > 0
-		for _, name := range r.asked {
-			final = final && finalTools[name]
-		}
-		if r.timer != nil {
-			if final {
-				r.timer.Reset(finalGrace)
-			} else {
-				r.timer.Reset(r.parkedToolWaitTimeout())
-			}
-		}
+		r.parkToolLocked()
 		r.mu.Unlock()
 		detached.close()
 		log.Printf("Claude interactive client disconnected during MCP tool handoff; keeping run for tool results")
@@ -1718,29 +1707,31 @@ func (r *subscriptionRun) answered(raw json.RawMessage) {
 // park leaves the run waiting on its reply's tool calls: parkLongest for
 // a run started anew for each turn, finalGrace when they end the caller's
 // turn, and among the parkedMost longest waiting otherwise.
-func (r *subscriptionRun) park() {
-	r.mu.Lock()
+func (r *subscriptionRun) parkToolLocked() bool {
+	r.parkedAt = time.Now()
+	if r.timer == nil {
+		return true
+	}
 	final := len(r.asked) > 0
 	for _, name := range r.asked {
 		final = final && finalTools[name]
 	}
-	now := time.Now()
-	r.parkedAt = now
-	r.mu.Unlock()
-	switch {
-	case r.timer == nil:
-		return
-	case final:
+	if final {
 		r.timer.Reset(finalGrace)
-		return
-	case r.interactive:
-		// Interactive sessions have no stdin pipe by design, not because
-		// they are disposable one-shot asks. Keep their parked callbacks
-		// long enough for real client tool execution, but still bounded.
+	} else if r.interactive || r.stdin == nil {
 		r.timer.Reset(r.parkedToolWaitTimeout())
-		return
-	case r.stdin == nil:
-		r.timer.Reset(r.parkedToolWaitTimeout())
+	} else {
+		return false
+	}
+	return true
+}
+
+func (r *subscriptionRun) park() {
+	r.mu.Lock()
+	bounded := r.parkToolLocked()
+	now := r.parkedAt
+	r.mu.Unlock()
+	if bounded {
 		return
 	}
 	b := r.bridge
@@ -2175,6 +2166,11 @@ func (r *subscriptionRun) emit(ev Event) {
 }
 
 func (r *subscriptionRun) noteEmittedEventLocked(ev Event) {
+	// A buffered tool stop can outlive its native segment. Arm the wait while
+	// this segment still owns the run, even if the HTTP writer later fails.
+	if r.interactive && ev.Kind == KStop && ev.Stop == "tool" && !r.closed {
+		r.parkToolLocked()
+	}
 	switch ev.Kind {
 	case KStart:
 		// A new model reply supersedes the previous tool handoff.
@@ -4006,7 +4002,7 @@ func (rt *runtimeTUI) servePreparedMessagesInner(w http.ResponseWriter, r *http.
 		run.mu.Lock()
 		originals := run.pdfs
 		run.mu.Unlock()
-		if !req.pdfs.extends(originals) {
+		if !req.pdfs.reusePrefix(originals) {
 			msg := "PDF attachments changed during a live tool handoff; resend the original document history"
 			return writeError(w, from, http.StatusConflict, msg), msg
 		}
@@ -4274,15 +4270,31 @@ func (rt *runtimeTUI) servePreparedMessagesInner(w http.ResponseWriter, r *http.
 			return // the client went first: letGo has the run
 		}
 		run.ended(req, said, stop, ok)
+	}, func() {
+		if gone() {
+			run.letGoFor(events)
+		}
 	})
 }
+
+// relayErrorStatus classifies native failures consistently across response modes.
+func relayErrorStatus(ev Event) int {
+	if ev.Status >= 400 {
+		return liteStatus(ev.Status, ev.Text)
+	}
+	if quotaWords.MatchString(ev.Text) {
+		return http.StatusTooManyRequests
+	}
+	return liteStatus(http.StatusBadGateway, ev.Text)
+}
+
 func relay(w http.ResponseWriter, r *http.Request, from string, name string, req *Request, events <-chan Event, usage *Usage,
-	abort func(), ended func(said, stop string, ok bool)) (int, string) {
+	abort func(), ended func(said, stop string, ok bool), onWriteFailure ...func()) (int, string) {
 	stream := req.Stream
 	if stream {
 		var aliveFirst bool
-		// an error before any of the answer — out of quota, rate limited —
-		// is a status, not a stream, so another account can take over
+		// Before the first frame, a native error can still set the HTTP status
+		// so the client can use another account.
 		var head []Event
 		for ev := range events {
 			if ev.Kind == KAlive {
@@ -4300,16 +4312,10 @@ func relay(w http.ResponseWriter, r *http.Request, from string, name string, req
 				msg = head[n-1].Text
 			}
 			abort()
-			code := 502
+			code := http.StatusBadGateway
 			if n > 0 {
 				usage.add(Usage{ErrType: head[n-1].Code, RequestID: head[n-1].RequestID})
-				// the status Claude Code got, else a guess from the words
-				if head[n-1].Status >= 400 {
-					code = head[n-1].Status
-				} else if quotaWords.MatchString(msg) {
-					code = 429
-				}
-				code = liteStatus(code, msg)
+				code = relayErrorStatus(head[n-1])
 			}
 			return writeError(w, from, code, name+": "+msg), msg
 		}
@@ -4319,7 +4325,11 @@ func relay(w http.ResponseWriter, r *http.Request, from string, name string, req
 		see := func(ev Event) {
 			switch ev.Kind {
 			case KError:
+				if ev.Text == "" {
+					ev.Text = "native turn failed"
+				}
 				failed = ev.Text
+				usage.add(Usage{ErrType: ev.Code, RequestID: ev.RequestID})
 			case KStart, KUsage:
 				usage.add(ev.Usage)
 				usage.add(Usage{Served: ev.Model, RequestID: ev.RequestID})
@@ -4336,28 +4346,47 @@ func relay(w http.ResponseWriter, r *http.Request, from string, name string, req
 			enc.event(ev)
 		}
 		for _, ev := range head {
+			if sw.err != nil {
+				break
+			}
 			see(ev)
 		}
 		if aliveFirst {
 			enc.keepalive()
 		}
-		// a client waiting on a reply that goes on is kept from its idle
-		// timeout while none of it comes (#436)
-		relayEvents(events, sw, enc, func(ev Event) bool {
-			see(ev)
-			return true
-		})
-		if failed == "" && stop == "" {
-			failed = "native turn ended without a terminal result"
-			enc.event(Event{Kind: KError, Text: failed})
+		ctx := r.Context()
+		relayEvents(ctx, events, sw, enc, see)
+		toolParked := false
+		if sw.err == nil && ctx.Err() == nil {
+			if failed == "" && stop == "" {
+				failed = "native turn ended without a terminal result"
+				enc.event(Event{Kind: KError, Text: failed})
+			}
+			if failed == "" {
+				if stop == "tool" {
+					// Prepare the tool handoff before the client can answer it.
+					ended(said, stop, true)
+					toolParked = true
+				}
+				enc.finish()
+			}
 		}
-		// before the reply's last event, which the agent may answer at once
-		ended(said, stop, failed == "" && r.Context().Err() == nil)
-		// an error event already ended the reply in the client's protocol
-		if failed == "" {
-			enc.finish()
+		err := sw.err
+		if err == nil {
+			err = ctx.Err()
 		}
-		return 200, failed
+		if err != nil {
+			if len(onWriteFailure) > 0 {
+				onWriteFailure[0]()
+			} else if !toolParked {
+				ended(said, stop, false)
+			}
+			return http.StatusOK, "SSE response: " + err.Error()
+		}
+		if !toolParked {
+			ended(said, stop, failed == "")
+		}
+		return http.StatusOK, failed
 	}
 	var col collector
 	var said, stop string
@@ -4372,19 +4401,12 @@ func relay(w http.ResponseWriter, r *http.Request, from string, name string, req
 	}
 	if failure := col.failure; failure != nil {
 		abort()
-		msg := failure.Text
-		if msg == "" {
-			msg = "native turn failed"
+		if failure.Text == "" {
+			failure.Text = "native turn failed"
 		}
-		code := http.StatusBadGateway
+		code := relayErrorStatus(*failure)
 		usage.add(Usage{ErrType: failure.Code, RequestID: failure.RequestID})
-		if failure.Status >= 400 {
-			code = failure.Status
-		} else if quotaWords.MatchString(msg) {
-			code = http.StatusTooManyRequests
-		}
-		code = liteStatus(code, msg)
-		return writeError(w, from, code, name+": "+msg), msg
+		return writeError(w, from, code, name+": "+failure.Text), failure.Text
 	}
 	if stop == "" {
 		abort()

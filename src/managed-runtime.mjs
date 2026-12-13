@@ -21,7 +21,7 @@ import { createHooks, PROVIDER_ID, _internal } from "./index.mjs";
 import { readClaudeUsage } from "./claude-usage.mjs";
 import { runtimeEnvironment } from "./runtime-environment.mjs";
 import { beginFirstConnect, findExecutable, setupEnvironment } from "./first-connect.mjs";
-import { isPrivateFileMode, probeWslDeps, toWslPath, wslEnvAssignments, wslPathExport, wslShellQuote } from "./wsl.mjs";
+import { isDrvFsPath, isPrivateFileMode, probeWslDeps, resolveWslPaths, wslEnvAssignments, wslPathExport, wslShellQuote } from "./wsl.mjs";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SUPERVISOR = join(packageRoot, "scripts", "managed-runtime-supervisor.mjs");
@@ -235,7 +235,7 @@ export function createManagedHooks({
     if (os === "win32") {
       const wslEnv = { ...opts?.env };
       for (const name of ["HOME", "PATH", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "TMPDIR"]) delete wslEnv[name];
-      if (wslEnv.CLAUDE_CONFIG_DIR) wslEnv.CLAUDE_CONFIG_DIR = toWslPath(wslEnv.CLAUDE_CONFIG_DIR);
+      if (wslEnv.CLAUDE_CONFIG_DIR) wslEnv.CLAUDE_CONFIG_DIR = opts.wslProfile;
       const jsRunner = opts?.wslRunner || "bun";
       const exports = [wslPathExport, ...wslEnvAssignments(wslEnv)].join(" ");
       const cmd = `${exports}; exec ${wslShellQuote(jsRunner)} ${argv.map(wslShellQuote).join(" ")}`;
@@ -293,27 +293,30 @@ export function createManagedHooks({
     const readyFile = join(accountDir, `.ready-${hex(16)}.json`);
     assertNoSymlinkPath(readyFile, "file");
 
-    const mapPath = p => (os === "win32" && p ? toWslPath(p) : p);
-    const targetStateDir = mapPath(stateDir);
+    const paths = [SUPERVISOR, entry, stateDir, readyFile, bridge, helper, spec.profile];
+    const [targetSupervisor, targetEntry, targetStateDir, targetReady, targetBridge, targetHelper, targetProfile] =
+      os === "win32" ? await resolveWslPaths(paths, { env }) : paths;
+    const stateOnWindowsDrive = os === "win32" ? /^[A-Za-z]:[\\/]/.test(stateDir) : isDrvFsPath(targetStateDir);
     const key = runtimeKey(spec);
 
     const args = [
-      mapPath(SUPERVISOR),
+      targetSupervisor,
       "--attach",
       "--managed-key-stdin",
-      "--runtime", mapPath(entry),
+      "--runtime", targetEntry,
       "--state-dir", targetStateDir,
-      "--ready-file", mapPath(readyFile),
+      "--ready-file", targetReady,
     ];
-    if (bridge) args.push("--runtime-arg", "--bridge", "--runtime-arg", mapPath(bridge));
-    if (helper) args.push("--runtime-arg", "--helper", "--runtime-arg", mapPath(helper));
-    args.push("--runtime-arg", "--claude-config-dir", "--runtime-arg", mapPath(spec.profile));
+    if (bridge) args.push("--runtime-arg", "--bridge", "--runtime-arg", targetBridge);
+    if (helper) args.push("--runtime-arg", "--helper", "--runtime-arg", targetHelper);
+    args.push("--runtime-arg", "--claude-config-dir", "--runtime-arg", targetProfile);
     args.push("--runtime-arg", "--models", "--runtime-arg", spec.models.join(","));
 
     const child = launch(args, {
       env: safeChildEnv(spec.profile),
       stdio: ["pipe", "ignore", "pipe"],
       wslRunner: wslInfo?.bun || wslInfo?.node || "bun",
+      wslProfile: targetProfile,
     });
     let supervisorOutput = "";
     child.stderr?.setEncoding("utf8");
@@ -361,7 +364,7 @@ export function createManagedHooks({
           assertNoSymlinkPath(stateDir, "directory");
           assertNoSymlinkPath(modelsPath, "file");
           // The WSL supervisor owns the native key file and validates its proof before publishing readiness.
-          if (!targetStateDir.startsWith("/mnt/")) {
+          if (!stateOnWindowsDrive) {
             const keyPath = join(stateDir, "key");
             assertNoSymlinkPath(keyPath, "file");
             const keyHex = await readFile(keyPath, "utf8");

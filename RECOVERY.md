@@ -12,7 +12,7 @@ Each conversation is served from the history its request carries:
 - One conversation runs one native turn at a time: a second request has a 60-second wait budget and receives HTTP 503 with `Retry-After: 5` when it cannot safely proceed. Cancelling that request ends its wait; any ongoing native cleanup retains ownership until the child is reaped.
 - Requests without a stable conversation id (titles, classifiers, helper calls) run stateless beside it.
 - The same tool results delivered again after their reply was delivered get that reply back without a new native run — only when the whole request is identical (v0.2.13). Any other difference runs normally.
-- An exhausted Claude allowance is answered with HTTP 429 (v0.2.13).
+- An exhausted Claude allowance is answered with HTTP 429 before streaming starts. Once the first SSE event (including a keepalive) commits HTTP 200, inspect the stream’s `error` event for `error.status` 429.
 - A request larger than 32 MiB is answered with HTTP 413 `request_too_large`; compact the conversation (v0.2.14; the limit was 16 MiB before).
 
 A rebuilt model can still *request* a tool again; this is not a general exactly-once guarantee. Check actual files before repeating `Edit`, `Write` or shell commands.

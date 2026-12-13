@@ -5,6 +5,7 @@
 // the user's default WSL2 Linux distribution and bind 127.0.0.1:<port>, which
 // WSL2 forwards back to the Windows host.
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { recoveryFlags } from "./runtime-environment.mjs";
 
 export const wslPathExport = 'export PATH="$HOME/.bun/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"';
@@ -19,17 +20,52 @@ export const isPrivateDirMode = (mode, os = process.platform) =>
 // `/tmp/test` in cross-platform unit tests) to its WSL mount path
 // (`/mnt/c/Users/alice/.config`). Already-POSIX paths starting with `/` are
 // returned normalized with forward slashes.
-export function toWslPath(winPath) {
+export function toWslPath(winPath, roots) {
   const s = String(winPath ?? "").trim();
   if (!s) throw new Error("WSL path conversion requires a non-empty path");
   const m = s.match(/^([A-Za-z]):[\\/](.*)$/);
   if (m) {
     const drive = m[1].toLowerCase();
     const rest = m[2].replaceAll("\\", "/").replace(/\/+$/, "");
-    return rest ? `/mnt/${drive}/${rest}` : `/mnt/${drive}`;
+    const root = roots ? roots.get(drive) : `/mnt/${drive}`;
+    if (!root) throw new Error(`WSL drive ${drive}: is unavailable; check the default distribution’s mounts`);
+    return rest ? `${root}/${rest}` : root;
   }
   if (s.startsWith("/")) return s.replaceAll("\\", "/");
   throw new Error(`Unsupported Windows path for WSL conversion: ${winPath}`);
+}
+
+// Resolve each drive once per operation, including paths whose files are yet to be created.
+export async function resolveWslPaths(paths, options) {
+  const roots = new Map();
+  for (const path of paths) {
+    const drive = path?.match(/^([A-Za-z]):[\\/]/)?.[1].toLowerCase();
+    if (!drive || roots.has(drive)) continue;
+    const root = await runWslCapture(["wslpath", "-a", "-u", drive.toUpperCase() + ":/"], options);
+    if (!root?.startsWith("/") || /[\r\n]/.test(root)) {
+      throw new Error("WSL path translation failed for " + path + "; check wslpath and drive mounts in the default distribution");
+    }
+    roots.set(drive, root.replace(/\/+$/, ""));
+  }
+  return paths.map(path => path ? toWslPath(path, roots) : path);
+}
+
+// The deepest mount wins: a native filesystem can be mounted inside a Windows drive.
+export function isDrvFsPath(path, mounts) {
+  if (mounts === undefined) {
+    if (process.platform !== "linux") return false;
+    mounts = readFileSync("/proc/self/mountinfo", "utf8");
+  }
+  let depth = -1, drvfs = false;
+  for (const line of mounts.split("\n")) {
+    const [fields, fs] = line.split(" - ");
+    if (!fs) continue;
+    const mount = fields.split(" ")[4].replace(/\\([0-7]{3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)));
+    if (mount.length < depth || (path !== mount && !path.startsWith(mount + "/"))) continue;
+    depth = mount.length;
+    drvfs = fs.startsWith("drvfs ") || (fs.startsWith("9p ") && /(?:^|[ ,])aname=drvfs(?:[;, ]|$)/.test(fs));
+  }
+  return drvfs;
 }
 
 export const wslShellQuote = s => "'" + String(s).replaceAll("'", "'\\''") + "'";

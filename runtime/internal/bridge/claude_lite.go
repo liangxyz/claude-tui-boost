@@ -82,7 +82,7 @@ func (rt *runtimeTUI) serveLite(w http.ResponseWriter, r *http.Request, model, o
 	// retrying. Only the very same request gets that reply again; the same
 	// history asked under another system prompt, tools or settings is run.
 	req.replayKey = liteReplayKey(owner, req)
-	if completed, ok := rt.bridge.liteCompletedToolTurn(owner, outerSession, req); ok {
+	replay := func(completed liteCompletedTurn) (int, string) {
 		if completed.hadPDF || len(req.pdfs) > 0 {
 			// The completed turn retained only references, so the supplied PDFs
 			// cannot be proven identical. Neither replay the answer nor the tools.
@@ -102,6 +102,9 @@ func (rt *runtimeTUI) serveLite(w http.ResponseWriter, r *http.Request, model, o
 		events <- Event{Kind: KStop, Stop: "stop"}
 		close(events)
 		return relay(w, r, protoAnthropic, "Claude Code", req, events, usage, func() {}, func(string, string, bool) {})
+	}
+	if completed, ok := rt.bridge.liteCompletedToolTurn(owner, outerSession, req); ok {
+		return replay(completed)
 	}
 	// Desktop's own compaction and suggestion calls already run isolated.
 	if claudeDesktopCompaction(req) || claudeDesktopSuggestion(req) {
@@ -139,6 +142,10 @@ func (rt *runtimeTUI) serveLite(w http.ResponseWriter, r *http.Request, model, o
 			return writeError(w, protoAnthropic, http.StatusServiceUnavailable, msg), msg
 		}
 		defer rt.bridge.releaseInteractiveOuterTurn(owner, outerSession)
+		// A matching request may have finished while we waited for this turn.
+		if completed, ok := rt.bridge.liteCompletedToolTurn(owner, outerSession, req); ok {
+			return replay(completed)
+		}
 	}
 	var search Tool
 	if req.WebSearch && !searching(r.Context()) && canSearch() {
@@ -162,9 +169,7 @@ func (rt *runtimeTUI) serveLite(w http.ResponseWriter, r *http.Request, model, o
 	run.heard(req.Messages)
 	began := time.Now()
 	var letting atomic.Bool
-	gone := context.AfterFunc(r.Context(), func() {
-		letting.Store(true)
-		log.Printf("Claude Code run on %s stopped: the client went away %s into the reply", model, time.Since(began).Round(time.Millisecond))
+	disconnect := func() {
 		// A stateless run belongs to no conversation that could take it up
 		// again: it is stopped, not kept waiting for its client.
 		if outerSession == "" {
@@ -172,6 +177,11 @@ func (rt *runtimeTUI) serveLite(w http.ResponseWriter, r *http.Request, model, o
 			return
 		}
 		run.letGoFor(events)
+	}
+	gone := context.AfterFunc(r.Context(), func() {
+		letting.Store(true)
+		log.Printf("Claude Code run on %s stopped: the client went away %s into the reply", model, time.Since(began).Round(time.Millisecond))
+		disconnect()
 	})
 	defer gone()
 	abort := func() {
@@ -184,13 +194,18 @@ func (rt *runtimeTUI) serveLite(w http.ResponseWriter, r *http.Request, model, o
 			return
 		}
 		run.ended(req, said, stop, ok)
+	}, func() {
+		if gone() {
+			disconnect()
+		}
 	})
 }
 
 type liteCompletedTurn struct {
-	key    string
-	reply  string
-	hadPDF bool // the cached answer may depend on original bytes released with the turn
+	key         string
+	reply       string
+	hadPDF      bool // the cached answer may depend on original bytes released with the turn
+	completedAt time.Time
 }
 
 // liteReplayKey is the whole request a completed reply answered: turnKey's
@@ -214,14 +229,28 @@ func (b *subscriptionBridge) noteLiteCompletedToolTurn(owner, outerSession strin
 	key := interactiveSessionStateKey(owner, outerSession)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.liteCompleted == nil || len(b.liteCompleted) >= 1024 {
+	if b.liteCompleted == nil {
 		b.liteCompleted = make(map[string]liteCompletedTurn)
+	} else if _, exists := b.liteCompleted[key]; !exists && len(b.liteCompleted) >= 1024 {
+		var oldestKey string
+		var oldest time.Time
+		for k, turn := range b.liteCompleted {
+			if oldestKey == "" || turn.completedAt.Before(oldest) {
+				oldestKey, oldest = k, turn.completedAt
+			}
+		}
+		delete(b.liteCompleted, oldestKey)
 	}
 	var answered string
 	if len(reply) != 0 {
 		answered = reply[0]
 	}
-	b.liteCompleted[key] = liteCompletedTurn{key: liteReplayKey(owner, req), reply: answered, hadPDF: len(req.pdfs) > 0}
+	b.liteCompleted[key] = liteCompletedTurn{
+		key:         liteReplayKey(owner, req),
+		reply:       answered,
+		hadPDF:      len(req.pdfs) > 0,
+		completedAt: time.Now(),
+	}
 }
 
 func (b *subscriptionBridge) liteToolTurnWasDelivered(owner, outerSession string, req *Request) bool {

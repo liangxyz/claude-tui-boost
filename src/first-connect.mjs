@@ -6,7 +6,7 @@ import { access, chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { constants, lstatSync, realpathSync } from 'node:fs';
 import { delimiter, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isPrivateFileMode, toWslPath } from './wsl.mjs';
+import { isPrivateFileMode, resolveWslPaths } from './wsl.mjs';
 
 export const DEFAULT_MODELS = ['sonnet', 'opus', 'haiku']; // official CLI aliases, not an account entitlement list
 const runner = fileURLToPath(new URL('../scripts/first-connect-runner.mjs', import.meta.url));
@@ -107,8 +107,8 @@ export async function beginFirstConnect({ home, stateRoot, env, os = process.pla
   const cancelFile = join(session, 'cancel');
   const profile = join(session, 'claude');
   const isWin = os === 'win32';
-  const targetHome = isWin ? toWslPath(home) : home;
-  const targetSession = isWin ? toWslPath(session) : session;
+  const paths = [home, session, runner, fileURLToPath(new URL('../scripts/ssh-login.mjs', import.meta.url))];
+  const [targetHome, targetSession, targetRunner, targetSshLogin] = isWin ? await resolveWslPaths(paths, { env }) : paths;
   const targetConfigFile = isWin ? `${targetSession}/setup.json` : configFile;
   const targetProfile = isWin ? `${targetSession}/claude` : profile;
   const targetEnv = isWin
@@ -129,8 +129,6 @@ export async function beginFirstConnect({ home, stateRoot, env, os = process.pla
   // The launched terminal inherits the user's shell; scrub its environment
   // again with env -i. Proxy/certificate values stay in the private config,
   // never in terminal command text or process argv.
-  const targetRunner = isWin ? toWslPath(runner) : runner;
-  const targetSshLogin = isWin ? toWslPath(fileURLToPath(new URL('../scripts/ssh-login.mjs', import.meta.url))) : fileURLToPath(new URL('../scripts/ssh-login.mjs', import.meta.url));
   const targetExec = isWin ? (wslInfo?.bun || wslInfo?.node || 'bun') : process.execPath;
   const prefix = ['/usr/bin/env', '-i', `HOME=${targetHome}`, `PATH=${isWin ? '/usr/local/bin:/usr/bin:/bin' : clean.PATH}`, targetExec];
   let command = [...prefix, targetRunner, targetConfigFile].map(shellQuote).join(' ');

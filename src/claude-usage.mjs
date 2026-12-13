@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { findExecutable, setupEnvironment } from "./first-connect.mjs";
-import { toWslPath, wslShellQuote } from "./wsl.mjs";
+import { resolveWslPaths, wslShellQuote } from "./wsl.mjs";
 
 const usageLine = /^Current (session|week(?: \(([^)]+)\))?):\s*([0-9]+(?:\.[0-9]+)?)% used(?:\s*·\s*resets (.+))?$/;
 const ansi = /\x1b\[[0-?]*[ -/]*[@-~]/g;
@@ -131,11 +131,13 @@ export function parseClaudeUsage(output, now = new Date()) {
   return { windows };
 }
 
-function runUsageCommand(executable, profileDir, env, {
+async function runUsageCommand(executable, profileDir, env, {
   spawnProcess = spawn,
   timeoutMs = 15_000,
   os = process.platform,
 } = {}) {
+  const [wslProfile] = os === "win32" && executable === "wsl.exe"
+    ? await resolveWslPaths([profileDir], { env, spawnImpl: spawnProcess, timeoutMs }) : [];
   return new Promise((resolve, reject) => {
     let child;
     try {
@@ -154,7 +156,6 @@ function runUsageCommand(executable, profileDir, env, {
       // Never weaken normal inference/TUI session privacy settings.
       delete childEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC;
       if (os === "win32" && executable === "wsl.exe") {
-        const wslProfile = toWslPath(profileDir);
         const cmd = `export PATH="$HOME/.bun/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH" CLAUDE_CONFIG_DIR=${wslShellQuote(wslProfile)} DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 DISABLE_AUTOUPDATER=1; unset CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN; exec claude ${args.map(wslShellQuote).join(" ")}`;
         child = spawnProcess("wsl.exe", ["--", "/bin/sh", "-lc", cmd], {
           cwd: env.HOME,

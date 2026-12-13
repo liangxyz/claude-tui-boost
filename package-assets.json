@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "packageVersion": "0.2.20-fork.4",
+  "packageVersion": "0.2.20-fork.5",
   "goVersion": "1.27.2",
   "assets": [
     {
@@ -15,28 +15,28 @@
       "kind": "runtime",
       "platform": "darwin",
       "arch": "amd64",
-      "bytes": 12616112
+      "bytes": 12625136
     },
     {
       "path": "bin/magpie-tui-runtime.darwin-arm64",
       "kind": "runtime",
       "platform": "darwin",
       "arch": "arm64",
-      "bytes": 11778162
+      "bytes": 11795506
     },
     {
       "path": "bin/magpie-tui-runtime.linux-amd64",
       "kind": "runtime",
       "platform": "linux",
       "arch": "amd64",
-      "bytes": 12374375
+      "bytes": 12384514
     },
     {
       "path": "bin/magpie-tui-runtime.linux-arm64",
       "kind": "runtime",
       "platform": "linux",
       "arch": "arm64",
-      "bytes": 11488899
+      "bytes": 11492638
     },
     {
       "path": "bin/magpie-tui-mcp-helper.darwin-amd64",

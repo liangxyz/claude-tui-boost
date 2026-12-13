@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -899,9 +900,13 @@ func (e *anthropicEncoder) event(ev Event) {
 		e.index++
 	case KError:
 		e.close()
-		failed := map[string]any{"type": "api_error", "message": ev.Text}
-		if ev.Status >= 400 && ev.Status <= 599 {
-			failed["status"] = ev.Status
+		typ, status := "api_error", ev.Status
+		if relayErrorStatus(ev) == http.StatusTooManyRequests {
+			typ, status = "rate_limit_error", http.StatusTooManyRequests
+		}
+		failed := map[string]any{"type": typ, "message": ev.Text}
+		if status >= 400 && status <= 599 {
+			failed["status"] = status
 		}
 		if ev.Code != "" {
 			failed["code"] = ev.Code // preserve the upstream error type, including refusals

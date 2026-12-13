@@ -23,7 +23,39 @@ const (
 	claudePDFReadTimeout      = 12 * time.Second
 )
 
-func readClaudePDF(ctx context.Context, document []byte, page int, mode string) mcpToolResult {
+// Only the first successful lookup is shared. A cancelled reader leaves the
+// next request free to retry. Other documents and page rendering stay independent.
+func (doc *claudePDF) pageCount(ctx context.Context) (int, error) {
+	doc.mu.Lock()
+	defer doc.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if doc.pages != 0 {
+		return doc.pages, nil
+	}
+	info, err := runClaudePoppler(ctx, doc.data, claudePDFMaxInfoBytes, "pdfinfo", "-enc", "UTF-8", "-")
+	if err != nil {
+		return 0, err
+	}
+	var pages int
+	for _, line := range strings.Split(string(info), "\n") {
+		if count, ok := strings.CutPrefix(line, "Pages:"); ok {
+			pages, _ = strconv.Atoi(strings.TrimSpace(count))
+		}
+	}
+	if pages < 1 {
+		return 0, errors.New("Invalid PDF: Poppler did not report a valid page count.")
+	}
+	if pages > claudePDFMaxPages {
+		return 0, fmt.Errorf("PDF exceeds the %d-page document limit.", claudePDFMaxPages)
+	}
+	doc.pages = pages
+	return pages, nil
+}
+
+func (doc *claudePDF) read(ctx context.Context, page int, mode string) mcpToolResult {
+	document := doc.data
 	fail := func(message string) mcpToolResult {
 		return mcpToolResult{IsError: true, Content: []map[string]any{{"type": "text", "text": message}}}
 	}
@@ -51,21 +83,9 @@ func readClaudePDF(ctx context.Context, document []byte, page int, mode string) 
 
 	ctx, cancel := context.WithTimeout(ctx, claudePDFReadTimeout)
 	defer cancel()
-	info, err := runClaudePoppler(ctx, document, claudePDFMaxInfoBytes, "pdfinfo", "-enc", "UTF-8", "-")
+	pages, err := doc.pageCount(ctx)
 	if err != nil {
 		return fail(err.Error())
-	}
-	var pages int
-	for _, line := range strings.Split(string(info), "\n") {
-		if count, ok := strings.CutPrefix(line, "Pages:"); ok {
-			pages, _ = strconv.Atoi(strings.TrimSpace(count))
-		}
-	}
-	if pages < 1 {
-		return fail("Invalid PDF: Poppler did not report a valid page count.")
-	}
-	if pages > claudePDFMaxPages {
-		return fail(fmt.Sprintf("PDF exceeds the %d-page document limit.", claudePDFMaxPages))
 	}
 	if mode == "info" {
 		return text(fmt.Sprintf("PDF page count: %d", pages))

@@ -28,6 +28,7 @@
 //   * Runtime diagnostics stay on its own stderr; IPC reports lifecycle reasons.
 import { spawn } from "node:child_process";
 import { runtimeEnvironment } from "../src/runtime-environment.mjs";
+import { isDrvFsPath } from "../src/wsl.mjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createConnection, createServer } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -117,7 +118,7 @@ function readManagedKey(input) {
 }
 
 function stageDrvFsExecutable(path) {
-  if (!path || !path.startsWith("/mnt/")) return path;
+  if (!path || !isDrvFsPath(path)) return path;
   const name = basename(path);
   const binDir = join(nativeCacheRoot(), "bin");
   mkdirSync(binDir, { recursive: true, mode: 0o700 });
@@ -142,7 +143,7 @@ function stageDrvFsExecutable(path) {
 
 function nativeCacheRoot() {
   const home = realpathSync(homedir());
-  if (home.startsWith("/mnt/")) throw new Error("WSL Runtime requires a home directory on the Linux filesystem");
+  if (isDrvFsPath(home)) throw new Error("WSL Runtime requires a home directory on the Linux filesystem");
   return join(home, ".cache", "magpie-claude-tui");
 }
 
@@ -262,7 +263,7 @@ function nativeAccountRoot(directory = stateDir) {
 }
 
 function sharedDiscoveryFile() {
-  const account = resolve(stateDir).startsWith("/mnt/") ? nativeAccountRoot() : dirname(resolve(stateDir));
+  const account = isDrvFsPath(resolve(stateDir)) ? nativeAccountRoot() : dirname(resolve(stateDir));
   return join(account, ".managed-runtime.json");
 }
 
@@ -723,7 +724,7 @@ const release = () => { try { if (readFileSync(liveFile, "utf8").trim() === clai
 process.once("exit", release);
 releaseStartup();
 
-const onDrvFs = stateDir.startsWith("/mnt/");
+const onDrvFs = isDrvFsPath(stateDir);
 const nativeAccountDir = onDrvFs ? join(nativeCacheRoot(), "drvfs", sha256(stateDir).slice(0, 16)) : null;
 const runtimeStateDir = nativeAccountDir ? join(nativeAccountDir, "state") : stateDir;
 const keyFile = join(nativeAccountDir ?? stateDir, "key");

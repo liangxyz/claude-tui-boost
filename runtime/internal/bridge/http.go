@@ -7,6 +7,7 @@ package bridge
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -215,22 +216,21 @@ type streamEncoder interface {
 	keepalive()
 }
 
-// relayEvents hands see each of events until they end or see says stop,
-// keeping the client of sw alive while none comes.
-func relayEvents(events <-chan Event, sw *sseWriter, enc streamEncoder, see func(Event) bool) {
+// relayEvents forwards native events and emits keepalives until the stream ends.
+func relayEvents(ctx context.Context, events <-chan Event, sw *sseWriter, enc streamEncoder, see func(Event)) {
 	tick := time.NewTicker(keepaliveEvery)
 	defer tick.Stop()
 	last := time.Now()
-	for {
+	for sw.err == nil {
 		select {
+		case <-ctx.Done():
+			return
 		case ev, ok := <-events:
 			if !ok {
 				return
 			}
 			last = time.Now()
-			if !see(ev) {
-				return
-			}
+			see(ev)
 		case <-tick.C:
 			if time.Since(last) < keepaliveLongest && sw.quiet() >= keepaliveEvery/2 {
 				enc.keepalive()
@@ -272,6 +272,7 @@ type sseWriter struct {
 	controller *http.ResponseController
 	begun      bool
 	wrote      time.Time // when the client was last written to
+	err        error     // first write or flush failure
 }
 
 func newSSEWriter(w http.ResponseWriter) *sseWriter {
@@ -288,15 +289,26 @@ func (s *sseWriter) begin() {
 	h.Set("Cache-Control", "no-cache")
 	h.Set("Connection", "keep-alive")
 	h.Set("X-Accel-Buffering", "no")
-	_ = s.controller.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
-	s.w.WriteHeader(http.StatusOK)
-	s.flush()
 }
 
-func (s *sseWriter) flush() {
-	_ = s.controller.Flush()
-	_ = s.controller.SetWriteDeadline(time.Time{})
-	s.wrote = time.Now()
+func (s *sseWriter) write(frame []byte) {
+	if s.err != nil {
+		return
+	}
+	s.begin()
+	_ = s.controller.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+	defer s.controller.SetWriteDeadline(time.Time{})
+	n, err := s.w.Write(frame)
+	if err == nil && n != len(frame) {
+		err = io.ErrShortWrite
+	}
+	if err == nil {
+		err = s.controller.Flush()
+	}
+	s.err = err
+	if err == nil {
+		s.wrote = time.Now()
+	}
 }
 
 // quiet is how long the client has had nothing from s; a stream not yet
@@ -312,7 +324,9 @@ func (s *sseWriter) quiet() time.Duration {
 // Same byte layout as production's sseWriter so SSE consumers see the
 // same frames.
 func (s *sseWriter) event(name string, v any) {
-	s.begin()
+	if s.err != nil {
+		return
+	}
 	var b bytes.Buffer
 	if name != "" {
 		b.WriteString("event: ")
@@ -332,15 +346,10 @@ func (s *sseWriter) event(name string, v any) {
 		b.Write(j)
 	}
 	b.WriteString("\n\n")
-	_ = s.controller.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
-	s.w.Write(b.Bytes())
-	s.flush()
+	s.write(b.Bytes())
 }
 
 // comment writes an SSE comment; see sse.go in the deployed source.
 func (s *sseWriter) comment(text string) {
-	s.begin()
-	_ = s.controller.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
-	io.WriteString(s.w, ": "+text+"\n")
-	s.flush()
+	s.write([]byte(": " + text + "\n"))
 }

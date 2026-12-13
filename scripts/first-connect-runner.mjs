@@ -5,6 +5,7 @@ import { lstat, readFile, writeFile, rename, stat, mkdir } from 'node:fs/promise
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { findExecutable, privateDirectory, privatePath, setupEnvironment } from '../src/first-connect.mjs';
+import { isDrvFsPath } from '../src/wsl.mjs';
 
 export function installPlan(os, found, uid = process.getuid?.()) {
   if (found.brew) return [found.brew, ['install', 'tmux']];
@@ -68,7 +69,7 @@ export async function runSetup(config, { env = process.env, find = findExecutabl
 
 export async function readSetupConfig(configPath, env = process.env) {
   const st = await lstat(configPath);
-  if (!st.isFile() || st.isSymbolicLink() || (!configPath.startsWith('/mnt/') && (st.mode & 0o777) !== 0o600)) throw new Error('Setup config is not a private regular file');
+  if (!st.isFile() || st.isSymbolicLink() || (!isDrvFsPath(configPath) && (st.mode & 0o777) !== 0o600)) throw new Error('Setup config is not a private regular file');
   const config = JSON.parse(await readFile(configPath, 'utf8'));
   const session = dirname(configPath);
   privatePath(session, config.home);
